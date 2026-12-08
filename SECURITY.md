@@ -7,8 +7,9 @@ intended setting.
 
 ## Threat model
 
-- **Setting:** a home lab LAN (192.168.125.0/24), one user, the plugin and the
-  MonkeyTester viewer on the same Linux host. The viewer reaches the plugin at
+- **Setting:** a home lab LAN (for example 192.168.1.0/24, an example range;
+  yours will differ), one user, the plugin and the MonkeyTester viewer on the
+  same Linux host. The viewer reaches the plugin at
   `http://127.0.0.1:8091`.
 - **What an attacker on the LAN must not be able to do:** run plugin actions
   (flash arbitrary firmware, reset or reprogram boards, drive their serial
@@ -43,14 +44,15 @@ The sibling plugin is MonkeyTester-Plugin-Server (`ESP32-SERVER`, :8093).
   the `X-Plugin-Token` header; it is compared with `hmac.compare_digest`
   (constant time). Wrong or missing → 401.
 - `GET /health` stays unauthenticated (the viewer's liveness check). It returns
-  the contract, plugin name/version, device count, capabilities and the device
-  error string; the host name only to authenticated callers. It never returns
+  the contract, plugin name/version, device count, capabilities, the device
+  error string and the `docs` link; the host OS and name only to authenticated
+  callers (with no token set, every caller counts as authenticated). It never returns
   the token, the environment or configuration.
-- The viewer stores each plugin's token in **Settings → Device Plugins**
-  (MonkeyTester PR in progress; until it lands the viewer still reads
-  `PLUGIN_TOKEN` / `MT_PLUGIN_TOKEN_<NAME>` from its environment). The token is
-  stored in **plaintext at rest** on both sides (env/unit drop-in here, a 0600
-  JSON file in the viewer).
+- The viewer stores each plugin's token in **Settings → Configuration →
+  Service tokens** (`service_tokens.json`); its old `PLUGIN_TOKEN` /
+  `MT_PLUGIN_TOKEN_<NAME>` environment variables are imported there once on its
+  first start, then ignored. The token is stored in **plaintext at rest** on
+  both sides (env/unit drop-in here, a 0600 JSON file in the viewer).
 
 ## Input hardening
 
@@ -108,7 +110,7 @@ directory.
   bound off loopback. For remote access use a VPN or Tailscale, not a
   port-forward.
 - **Plaintext secrets at rest:** the token lives in the unit/plist environment
-  here and in the viewer's settings file.
+  here and in the viewer's `service_tokens.json`.
 - **Tier 3 items** (not done): systemd sandboxing of the unit
   (`ProtectSystem=`, `PrivateTmp=` would break the shared `/tmp` protocol and
   need a coordinated change in both repos), TLS termination, rate limiting and

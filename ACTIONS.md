@@ -26,8 +26,10 @@ from touching it.
 `GET /devices` lists every owned board with `details.role`, `details.port` (the
 serial node it is on) and `details.port_kind` (how it is reached: `uart-bridge`
 through a CP2102N UART adapter, or `usb-serial-jtag` over the chip's own
-USB-Serial-JTAG interface). Sensor entries carry the firmware's `hub`, `report`
-and `last_report` status fields.
+USB-Serial-JTAG interface), plus `details.mt_control` (whether the board
+answers MT control) and `details.mac` once known. Sensor entries also carry the
+firmware's status fields when it reports them: `device`, `ip`, `ssid`,
+`ap_ssid`, `hub`, `report`, `last_report`, `sensors` and `time_synced`.
 
 ## The two transports
 
@@ -195,7 +197,8 @@ sent.
 |---|---|---|
 | `rule_rejected` | failed | The firmware rejected a rule line (`result.line`, `result.error`) |
 | `no_reply` | failed | No MT reply in time: hung firmware or a build without `MT_CONTROL` |
-| `device_error` | failed | The firmware answered `err` to `clear`, `ap-start` or `prov-start` |
+| `device_error` | failed | The firmware answered `err` to `clear`, `factory-reset`, `ap-start` or `prov-start` |
+| `unexpected_response` | failed | The board answered, but not as required: no reboot after `factory-reset`, rules left after it, provisioning AP or BLE provisioning reported off |
 | `unknown_device` | (HTTP 404 on `POST /jobs`) | `device=` matched nothing: no sensor attached, or an unknown MAC/port |
 | `wrong_transport` | failed | `ble-advertise` on a soft-AP build: use `broadcast-ssid` |
 | `unsupported` | failed | `ble-advertise` on firmware without `prov-start` (`unknown command`) |
@@ -206,3 +209,4 @@ sent.
 | `flash_failed`, `reset_failed`, `tool_missing` | error | esptool failed (flashing, or resetting a port that has no RTS pin) or isn't installed |
 | `port_closed`, `port_error` | error | The serial port went away |
 | `timeout` | timeout | The job's `timeout_ms` ran out |
+| `cancelled` | cancelled | `POST /jobs/<id>/cancel` stopped the job |

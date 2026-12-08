@@ -128,16 +128,55 @@ route with the saved token.
 
 On Linux the user needs to be in the `dialout` group. Boards are found by globbing
 the usual USB ports (`/dev/serial/by-id/*`, `/dev/ttyUSB*`, `/dev/ttyACM*` on Linux;
-`/dev/cu.usbserial-*`, `/dev/cu.SLAB_USBtoUART*`, `/dev/cu.usbmodem*` on macOS)
-every 5 s; set `ESP32_PORTS` to pin them. A board is reached either through a
+`/dev/cu.usbserial-*`, `/dev/cu.SLAB_USBtoUART*`, `/dev/cu.wchusbserial*`,
+`/dev/cu.usbmodem*` on macOS) every 5 s; set `ESP32_PORTS` (comma-separated ports
+or globs) to pin them. A board is reached either through a
 CP2102N UART bridge (`/dev/ttyUSB*`) or over its own USB-Serial-JTAG interface
 (`/dev/ttyACM*`); `GET /devices` reports which in `details.port_kind`, together
 with the node it is on. The native interface identifies the board before it
-answers anything: its USB serial number is the board's MAC. Every environment
-variable is listed at the top of `esp32_plugin.py`, including
-`ESP32_LOCK_DIR` (default `/tmp/mt-esp32-locks`) and `ESP32_ROLE_CACHE`
-(default `/tmp/mt-esp32-roles.json`) — the board-ownership files **shared**
-with the ESP32-SERVER plugin: keep both plugins' settings of them in sync.
+answers anything: its USB serial number is the board's MAC.
+
+### Environment variables
+
+Also listed at the top of `esp32_plugin.py`:
+
+| Variable | Default | What |
+|---|---|---|
+| `PLUGIN_BIND` | `127.0.0.1` | Listen address (loopback only by default) |
+| `PLUGIN_PORT` | `8091` | Listen port |
+| `PLUGIN_TOKEN` | unset | Required as `X-Plugin-Token` on every request but `GET /health`; mandatory (at least 16 characters) when `PLUGIN_BIND` is not loopback |
+| `PLUGIN_UPLOAD_DIR` | `<tmp>/mt-plugin-uploads` | Where `POST /uploads` unpacks zips |
+| `PLUGIN_ACCESS_LOG` | unset | Any non-empty value logs every HTTP request to stderr |
+| `ESP32_PORTS` | the per-OS globs above | Comma-separated serial ports or globs to use |
+| `ESP32_BAUD` | `115200` | Console baud rate (UART bridge only) |
+| `ESP32_FLASH_BAUD` | `460800` | esptool baud rate (UART bridge only) |
+| `ESPTOOL` | `esptool` on `PATH`, else `<python> -m esptool` | esptool command |
+| `ESP32_FIRMWARE_ROOT` | the working directory | Relative `firmware_dir` values resolve against it; `flash` may read under it |
+| `ESP32_FIRMWARE_ROOTS` | unset | Extra directories (`:`-separated) `flash` may read firmware from |
+| `ESP32_READY_TIMEOUT_S` | `20` | How long to wait for `@mt - ready` after a boot |
+| `ESP32_USJ_REAPPEAR_S` | `10` | How long to wait for a native USB-Serial-JTAG node to come back after esptool's reset |
+| `ESP32_LOCK_DIR` | `/tmp/mt-esp32-locks` | Per-node console lock files, **shared** with the ESP32-SERVER plugin |
+| `ESP32_ROLE_CACHE` | `/tmp/mt-esp32-roles.json` | Board-role cache, **shared** with the ESP32-SERVER plugin |
+
+Keep both plugins' `ESP32_LOCK_DIR` and `ESP32_ROLE_CACHE` in sync: they are
+the board-ownership protocol between the two processes.
+
+### HTTP API
+
+The routes of the shared Device Plugin API (contract `monkeytester-plugin`,
+`contract_version` 1):
+
+| Route | What |
+|---|---|
+| `GET /health` | Contract, plugin name/version, device count, capabilities (`events`, `uploads`), device error, `docs`; the host OS and name only to authorized callers. Never needs the token |
+| `GET /docs` | This README as an HTML page |
+| `GET /devices` | The owned boards (`id`, `kind: esp32`, `model`, `state`: `ready`/`busy`/`offline`/`error`, `details`) |
+| `GET /actions` | The actions with their parameter schemas ([ACTIONS.md](ACTIONS.md)) |
+| `POST /jobs` | Start an action: `{"device", "action", "params", "timeout_ms"}` (at most one hour) → 202 with the job |
+| `GET /jobs/<id>?wait=<s>` | The job; `wait` long-polls up to 60 s for it to finish |
+| `POST /jobs/<id>/cancel` | Cancel a job (state `cancelled`) |
+| `GET /events?device=<id>&since=<seq>` | Server-sent events: `serial` (every console line), `state` (a board ready, offline, removed or moved to a new node) and `job` (job snapshots) |
+| `POST /uploads` | A zip of a firmware build (at most 64 MiB) → 201 `{"upload": "upload:<id>", "path"}` for `flash` |
 
 ### Network access and the token
 
@@ -157,9 +196,10 @@ curl -s -H "X-Plugin-Token: $PLUGIN_TOKEN" http://<plugin-host>:8091/devices
 With a token set, every request except `GET /health` needs the
 `X-Plugin-Token` header (401 otherwise); on loopback the token is optional and,
 when set, enforced the same way. The viewer keeps each plugin's token in
-**Settings → Device Plugins** (MonkeyTester PR in progress; until it lands, the
-viewer's `PLUGIN_TOKEN` / `MT_PLUGIN_TOKEN_<NAME>` environment). There is no
-TLS: use a VPN or Tailscale to reach the plugin across untrusted networks.
+**Settings → Configuration → Service tokens** (its old `PLUGIN_TOKEN` /
+`MT_PLUGIN_TOKEN_<NAME>` environment variables are imported there once on its
+first start, then ignored). There is no TLS: use a VPN or Tailscale to reach the
+plugin across untrusted networks.
 
 `flash` only reads firmware from `ESP32_FIRMWARE_ROOT` (default: the working
 directory), any extra directory listed in `ESP32_FIRMWARE_ROOTS`
@@ -174,8 +214,8 @@ happens by itself through the lock files and role cache.
 ### Start and stop
 
 While it runs, the plugin keeps its boards' serial ports open. **Stop it before
-you flash a board or open a serial monitor yourself** (`nix run .#monitor`,
-esptool, screen, …), and start it again when you are done, or CI runs cannot
+you flash a board or open a serial monitor yourself** (the sensor firmware's
+`nix run .#monitor`, esptool, screen, …), and start it again when you are done, or CI runs cannot
 reach the boards.
 
 **Linux (systemd user service):**
@@ -226,19 +266,29 @@ curl -s -XPOST localhost:8091/jobs -H 'Content-Type: application/json' \
 
 ### Pointing MonkeyTester at it
 
+Add the plugin in the viewer's **Settings → Device Plugins** page (**Manage
+device plugins**: name `ESP32-SENSOR`, address `http://<plugin-host>:8091`; the
+ESP32-SERVER plugin is `http://<plugin-host>:8093`). The viewer saves an address
+only once its `GET /health` answers with the plugin contract. An
+`MT_PLUGINS` environment variable in the viewer is imported into that list once,
+on its first start, and ignored after that:
+
 ```bash
 MT_PLUGINS=ESP32-SENSOR=http://<plugin-host>:8091,ESP32-SERVER=http://<plugin-host>:8093
 ```
 
 (`<plugin-host>` is `127.0.0.1` when the viewer runs on the same host, which is
-the default setup; anything else needs `PLUGIN_BIND` + `PLUGIN_TOKEN` as above.)
+the default setup; anything else needs `PLUGIN_BIND` + `PLUGIN_TOKEN` as above,
+e.g. `http://192.168.1.10:8091` — an example address, use your own.)
 
 Plugin names are always uppercase: this plugin reports `ESP32-SENSOR` in `/health`
 `plugin.name`, and the viewer rejects lowercase names. A test step's command
-is the plugin name, like a built-in verb: `ESP32-SENSOR: <action> [key=value …]`
-(the old `PLUGIN: <name> <action>` form is a parse error).
+is the plugin name, like a built-in verb:
+`ESP32-SENSOR: <action> [key=value …] [device=<id>] [timeout=<s>]` (the old
+`PLUGIN: <name> <action>` form is a parse error). `expect` takes an inline block
+of rule lines closed by `END`.
 
-and, in a test (sensor steps hit this plugin; hub/server steps hit the
+In a test (sensor steps hit this plugin; hub/server steps hit the
 other one):
 
 ```
@@ -301,4 +351,6 @@ couldn't do it (bad firmware dir, esptool failure, port gone).
 | `security.py` | Bind/token policy and request-input validators (MAC, serial port, job/upload ids, contained paths); identical in both ESP32 plugin repos. See [SECURITY.md](SECURITY.md). |
 | `esp32_plugin.py` | Board discovery, role ownership, actions, flashing, `main()` |
 | `board.py` | One board on one serial port: its transport (`port_kind`: UART bridge or native USB-Serial-JTAG), reader thread, MT control requests, reset |
-| `tests/` | Contract and action tests with a fake board (`fake_board.py`: pre-role and sensor firmware, and a fake USJ port whose node index moves after the fake esptool resets), a fake esptool, and `test_ownership.py` for the board/role split against ESP32-SERVER |
+| `flake.nix` | `nix run` (the plugin), `nix run .#tests`, `nix develop` |
+| `packaging/` | The systemd user unit and the macOS LaunchAgent |
+| `tests/` | Contract and action tests with a fake board (`fake_board.py`: pre-role and sensor firmware, and a fake USJ port whose node index moves after the fake esptool resets), a fake esptool, `test_ownership.py` for the board/role split against ESP32-SERVER, `test_security.py` for the bind/token policy and validators, `test_docs_endpoint.py`/`test_docs_page.py` for `GET /docs` |
