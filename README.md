@@ -266,10 +266,12 @@ curl -s -XPOST localhost:8091/jobs -H 'Content-Type: application/json' \
 
 ### Pointing MonkeyTester at it
 
-Add the plugin in the viewer's **Settings → Device Plugins** page (**Manage
-device plugins**: name `ESP32-SENSOR`, address `http://<plugin-host>:8091`; the
-ESP32-SERVER plugin is `http://<plugin-host>:8093`). The viewer saves an address
-only once its `GET /health` answers with the plugin contract. An
+Add the plugin on the viewer's **Settings → Plugins** page, in the **Test
+Plugins** section's Add row: address `http://<plugin-host>:8091` plus an
+optional pairing token (the ESP32-SERVER plugin is `http://<plugin-host>:8093`).
+There is no name field: the plugin names itself `ESP32-SENSOR` through the
+`plugin.name` its `GET /health` reports, and the viewer saves the address only
+once `/health` answers with the plugin contract. An
 `MT_PLUGINS` environment variable in the viewer is imported into that list once,
 on its first start, and ignored after that:
 
