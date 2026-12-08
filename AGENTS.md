@@ -51,7 +51,9 @@ anything; that section is the single source for them. In short:
   only — no zeroconf here (mDNS belongs to the fake server in the other repo).
 - **No test logic.** The plugin doesn't know about apps or vision models; it only
   makes boards do things and reports whether they did.
-- Keep ACTIONS.md in step with `_build_actions()`.
+- Keep ACTIONS.md in step with `_build_actions()`, and README.md's environment
+  variable and HTTP API tables in step with `esp32_plugin.py`'s docstring and
+  `plugin_server.py`'s routes.
 - **`GET /docs` renders README.md** (via `docs_page.py`, resolved next to
   `plugin_server.py`), so README.md is user-facing documentation served by the
   plugin itself. `/health` advertises `"docs": "/docs"` only while README.md is
@@ -86,6 +88,16 @@ open a real port: tests pin `ESP32_PORTS`/`_candidate_ports` to fake nodes.
 `test_ownership.py` covers the split: a hub-role node gets probed, dropped, its
 lock freed and its role cached (the flock primitives are simulated there — one
 process stands in for two).
+
+## Keeping documentation up to date
+
+Documentation is part of every change, not a follow-up.
+
+- Any change to behavior, endpoints, request/response shapes, config keys, environment variables, ports, CLI flags, step syntax, setup or test commands must update the affected docs (README.md, ACTIONS.md, SECURITY.md) in the same PR. A PR that changes such behavior without updating the docs is incomplete.
+- Before opening a PR, re-read the docs that cover the code you touched and fix anything that is now stale, including examples and tables.
+- Update this AGENTS.md yourself whenever the setup, test commands, workflow or project facts it states change. Do it as part of the change; never ask the user whether to update it.
+- In the PR description, list the doc files you updated, or say why no doc change was needed.
+- If the change affects anything the MonkeyTester website documentation describes (setup, ports, step syntax, plugins, security), add a "Website docs" line to the PR description naming what must change there; otherwise write "Website docs: no change".
 
 ## Hosting and review workflow
 This repo isn't tied to one code host: it can live on GitHub, Gitea/Forgejo, GitLab, Bitbucket or a

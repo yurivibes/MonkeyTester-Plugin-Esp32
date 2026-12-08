@@ -37,7 +37,10 @@ Environment:
                      may point into; anything outside ESP32_FIRMWARE_ROOT, these,
                      the upload dir and /nix/store is refused
   ESP32_READY_TIMEOUT_S  how long to wait for `@mt - ready` after boot (default 20)
+  ESP32_USJ_REAPPEAR_S   how long to wait for a native USB-Serial-JTAG node to
+                     come back after esptool's hard reset (default 10)
   PLUGIN_UPLOAD_DIR  where POST /uploads unpacks zips (default: <tmp>/mt-plugin-uploads)
+  PLUGIN_ACCESS_LOG  any non-empty value logs every HTTP request to stderr
   ESP32_LOCK_DIR     per-node lock files shared with the ESP32-SERVER plugin
                      (default /tmp/mt-esp32-locks)
   ESP32_ROLE_CACHE   JSON file {board key -> role} shared with the ESP32-SERVER
