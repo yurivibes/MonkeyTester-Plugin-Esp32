@@ -75,6 +75,28 @@ class DeviceErrorTests(unittest.TestCase):
         self.assertIsNone(h.plugin.device_error())
 
 
+class RebindLockTests(unittest.TestCase):
+    """After esptool's hard reset moved a native board to a new node, the plugin
+    released the old node's lock but never took the new one's, so ESP32-SERVER
+    could open the same console (two readers on one tty)."""
+
+    def test_new_node_is_locked_after_reset(self):
+        lock_dir = tempfile.mkdtemp()
+        h = UsjHarness(lock_dir=lock_dir)
+        self.addCleanup(h.close)
+        b = h.plugin.boards()[0]
+        job = h.run("reset")
+        self.assertEqual(job["state"], "passed", job)
+        self.assertEqual(b.port, "/dev/ttyACM10")
+        self.assertNotIn(None, h.plugin._port_locks.values())
+        # another taker (a second open file description) must be refused
+        self.assertIsNone(esp32_plugin.try_lock_port(lock_dir, "/dev/ttyACM10"))
+        # and the old node is free again
+        fd = esp32_plugin.try_lock_port(lock_dir, "/dev/ttyACM9")
+        self.assertNotIn(fd, (None, False))
+        os.close(fd)
+
+
 class JobRetentionTests(unittest.TestCase):
     """Jobs were pruned JOB_RETENTION_S after they were *created*, so a long job
     (timeout_ms up to an hour) vanished right after it finished; PLUGIN_API.md

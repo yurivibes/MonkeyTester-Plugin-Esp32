@@ -520,12 +520,18 @@ class Esp32Plugin(Plugin):
     def _rebind(self, b: Board, port: str, fd=None) -> None:
         """Point the Board and the port map at a new node. The MAC is the board's
         identity, so this is the same board: jobs, events and `device=` refs
-        follow it; `details.port` says which node it is on now."""
+        follow it; `details.port` says which node it is on now.
+
+        `fd` is the new node's lock as rescan took it (an fd, or False when
+        locking is unavailable); None means nobody took it yet (the node moved
+        under a job): take it here, or ESP32-SERVER could open the console."""
+        if fd is None:
+            fd = try_lock_port(self.lock_dir, port) if self.lock_dir else False
         with self._lock:
             self._boards.pop(b.port, None)
             self._boards[port] = b
         self._drop_lock(b.port)  # release the old node's lock
-        if fd is not False:
+        if fd is not None and fd is not False:
             self._port_locks[port] = fd
         b.rebind(port)
 
