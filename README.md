@@ -153,8 +153,8 @@ Also listed at the top of `esp32_plugin.py`:
 | `ESPTOOL` | `esptool` on `PATH`, else `<python> -m esptool` | esptool command |
 | `ESP32_FIRMWARE_ROOT` | the working directory | Relative `firmware_dir` values resolve against it; `flash` may read under it |
 | `ESP32_FIRMWARE_ROOTS` | unset | Extra directories (`:`-separated) `flash` may read firmware from |
-| `ESP32_READY_TIMEOUT_S` | `20` | How long to wait for `@mt - ready` after a boot |
-| `ESP32_USJ_REAPPEAR_S` | `10` | How long to wait for a native USB-Serial-JTAG node to come back after esptool's reset |
+| `ESP32_READY_TIMEOUT_S` | `20` | How long to wait for `@mt - ready` after a boot (seconds; a non-numeric value means the default) |
+| `ESP32_USJ_REAPPEAR_S` | `10` | How long to wait for a native USB-Serial-JTAG node to come back after esptool's reset (seconds; a non-numeric value means the default) |
 | `ESP32_LOCK_DIR` | `/tmp/mt-esp32-locks` | Per-node console lock files, **shared** with the ESP32-SERVER plugin |
 | `ESP32_ROLE_CACHE` | `/tmp/mt-esp32-roles.json` | Board-role cache, **shared** with the ESP32-SERVER plugin |
 
@@ -348,11 +348,15 @@ couldn't do it (bad firmware dir, esptool failure, port gone).
 
 | File | What |
 |---|---|
-| `plugin_server.py` | The generic plugin API server: jobs, long-poll waits, events, uploads, `GET /docs`. No ESP32 code. |
+| `plugin_server.py` | The generic plugin API server: routes, token check, uploads, the `Plugin` base class, `GET /docs`. No ESP32 code. Re-exports everything in `plugin_jobs.py`. |
+| `plugin_jobs.py` | The generic job side of the API: action/param schema and coercion, the event ring, jobs (one per device, deadlines, cancel, long-poll waits). No ESP32 code. |
 | `docs_page.py` | Renders README.md as the `GET /docs` HTML page. A verbatim copy shared by every MonkeyTester plugin: don't edit it here. |
 | `security.py` | Bind/token policy and request-input validators (MAC, serial port, job/upload ids, contained paths); identical in both ESP32 plugin repos. See [SECURITY.md](SECURITY.md). |
-| `esp32_plugin.py` | Board discovery, role ownership, actions, flashing, `main()` |
+| `esp32_plugin.py` | `Esp32Plugin`: board discovery and rescan, role ownership, `device=` resolution, the native-port reopen/reset, `main()`. Re-exports the names of the three modules below |
+| `sensor_actions.py` | The seven actions (`SensorActions`, mixed into `Esp32Plugin`) |
+| `flashing.py` | `flasher_args.json` checks, esptool command lines, running esptool |
+| `ownership.py` | What both ESP32 plugins share on disk: the per-node flock, the role cache, the MAC from a native port's USB name |
 | `board.py` | One board on one serial port: its transport (`port_kind`: UART bridge or native USB-Serial-JTAG), reader thread, MT control requests, reset |
 | `flake.nix` | `nix run` (the plugin), `nix run .#tests`, `nix develop` |
 | `packaging/` | The systemd user unit and the macOS LaunchAgent |
-| `tests/` | Contract and action tests with a fake board (`fake_board.py`: pre-role and sensor firmware, and a fake USJ port whose node index moves after the fake esptool resets), a fake esptool, `test_ownership.py` for the board/role split against ESP32-SERVER, `test_security.py` for the bind/token policy and validators, `test_docs_endpoint.py`/`test_docs_page.py` for `GET /docs` |
+| `tests/` | Contract and action tests with a fake board (`fake_board.py`: pre-role and sensor firmware, and a fake USJ port whose node index moves after the fake esptool resets), a fake esptool, `test_ownership.py` for the board/role split against ESP32-SERVER, `test_security.py` for the bind/token policy and validators, `test_docs_endpoint.py`/`test_docs_page.py` for `GET /docs`, `test_regressions.py` for fixed defects |
