@@ -23,10 +23,12 @@ anything; that section is the single source for them. In short:
   README.md → Install doesn't work as written, fix it in the same PR.
 
 ## Critical Rules
-- **The plugin API is a contract.** `plugin_server.py` implements
-  `PLUGIN_API.md` from the MonkeyTester repo. Don't add or change endpoints,
-  job states or fields here without changing that document first (and bumping
-  `contract_version` for breaking changes).
+- **The plugin API is a contract.** `plugin_server.py` (routes, uploads),
+  `plugin_jobs.py` (jobs, events) and `plugin_actions.py` (action schema,
+  outcomes) implement `PLUGIN_API.md` from the MonkeyTester repo. Don't add or
+  change endpoints, job states or fields here without changing that document
+  first (and bumping `contract_version` for breaking changes). The three files
+  are shared with MonkeyTester-Plugin-Server; keep them in step.
 - **The device protocol is owned by the firmware.** Board commands and the rule
   language follow `docs/mt-control.md` in the sensor firmware and
   `docs/hub-protocol.md` in the server firmware (roles, hub API, sections 6-7).
@@ -51,9 +53,12 @@ anything; that section is the single source for them. In short:
   only — no zeroconf here (mDNS belongs to the fake server in the other repo).
 - **No test logic.** The plugin doesn't know about apps or vision models; it only
   makes boards do things and reports whether they did.
-- Keep ACTIONS.md in step with `_build_actions()`, and README.md's environment
-  variable and HTTP API tables in step with `esp32_plugin.py`'s docstring and
-  `plugin_server.py`'s routes.
+- Keep ACTIONS.md in step with `_build_actions()` (`sensor_actions.py`), and
+  README.md's environment variable and HTTP API tables in step with
+  `esp32_plugin.py`'s docstring and `plugin_server.py`'s routes. `esp32_plugin.py`
+  re-exports the names of `sensor_actions.py`, `flashing.py` and `ownership.py`;
+  tests patch `esp32_plugin.try_lock_port`/`usb_mac`/`Board`, so the code that
+  calls those stays in `esp32_plugin.py`.
 - **`GET /docs` renders README.md** (via `docs_page.py`, resolved next to
   `plugin_server.py`), so README.md is user-facing documentation served by the
   plugin itself. `/health` advertises `"docs": "/docs"` only while README.md is
@@ -87,7 +92,9 @@ against a chip, an RTS reset on the bridge) need a board attached. The fakes nev
 open a real port: tests pin `ESP32_PORTS`/`_candidate_ports` to fake nodes.
 `test_ownership.py` covers the split: a hub-role node gets probed, dropped, its
 lock freed and its role cached (the flock primitives are simulated there — one
-process stands in for two).
+process stands in for two). `test_regressions.py` holds one test per fixed
+defect. The flake only sees tracked files: `git add` new test files before
+`nix run .#tests`.
 
 ## Keeping documentation up to date
 
