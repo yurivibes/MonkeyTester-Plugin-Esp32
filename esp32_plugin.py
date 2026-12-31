@@ -421,6 +421,7 @@ class Esp32Plugin(Plugin):
 
     def rescan(self) -> None:
         ports = self._candidate_ports()
+        open_errors = []  # ports that exist but can't be opened this scan
         with self._lock:
             known = dict(self._boards)
         for port, b in known.items():
@@ -477,13 +478,16 @@ class Esp32Plugin(Plugin):
             try:
                 b.start()
             except Exception as e:  # noqa: BLE001 - busy/permission: report, retry later
-                self._error = f"{port}: {e}"
+                open_errors.append(f"{port}: {e}")
                 self._drop_lock(port)
                 continue
             with self._lock:
                 self._boards[port] = b
             threading.Thread(target=self._identify, args=(b,), daemon=True).start()
-        self._error = None if ports or not self.port_specs else self._error
+        if open_errors:
+            self._error = "; ".join(open_errors)
+        elif ports or not self.port_specs:
+            self._error = None
 
     def _identify(self, b: Board) -> None:
         owned = False

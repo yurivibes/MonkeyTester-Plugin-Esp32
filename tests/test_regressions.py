@@ -53,6 +53,28 @@ class _StubPlugin:
         return value
 
 
+class DeviceErrorTests(unittest.TestCase):
+    """rescan() reset `_error` at its end whenever any port existed, so a port
+    that couldn't be opened (busy, no dialout) never showed in /health or
+    /devices, contrary to ARCHITECTURE.md's failure-mode table."""
+
+    def test_port_open_failure_is_reported(self):
+        h = Harness()
+        self.addCleanup(h.close)
+        bad = "/dev/fake9"  # no firmware behind it: the fake opener raises
+        Esp32Plugin._candidate_ports = lambda s: ["/dev/fake0", bad]
+        h.plugin.rescan()
+        self.assertIsNotNone(h.plugin.device_error())
+        self.assertIn(bad, h.plugin.device_error())
+        code, body = h.call("GET", "/health")
+        self.assertFalse(body["ok"])
+        self.assertIn(bad, body["error"])
+        # the port went away: the error clears on the next scan
+        Esp32Plugin._candidate_ports = lambda s: ["/dev/fake0"]
+        h.plugin.rescan()
+        self.assertIsNone(h.plugin.device_error())
+
+
 class JobRetentionTests(unittest.TestCase):
     """Jobs were pruned JOB_RETENTION_S after they were *created*, so a long job
     (timeout_ms up to an hour) vanished right after it finished; PLUGIN_API.md
