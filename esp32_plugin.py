@@ -79,10 +79,21 @@ DEFAULT_GLOBS = {
                "/dev/cu.usbmodem*"],
 }
 RESCAN_S = 5.0
-READY_TIMEOUT_S = float(os.environ.get("ESP32_READY_TIMEOUT_S", "20"))
+
+
+def _env_float(name, default):
+    """Like _env_int: an unset, empty or non-numeric value gives the default
+    (it used to crash the import with a ValueError)."""
+    try:
+        return float(os.environ.get(name) or default)
+    except ValueError:
+        return float(default)
+
+
+READY_TIMEOUT_S = _env_float("ESP32_READY_TIMEOUT_S", 20)
 IDENTIFY_WAIT_S = 3.0
 # A native USB-Serial-JTAG node vanishes and comes back after a chip reset.
-USJ_REAPPEAR_S = float(os.environ.get("ESP32_USJ_REAPPEAR_S", "10"))
+USJ_REAPPEAR_S = _env_float("ESP32_USJ_REAPPEAR_S", 10)
 _MAC_IN_NAME = re.compile(r"[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}")
 MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 

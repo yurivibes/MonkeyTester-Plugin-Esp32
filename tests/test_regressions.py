@@ -257,5 +257,21 @@ class NonObjectReplyTests(unittest.TestCase):
             self.assertEqual(cm.exception.code, "unexpected_response")
 
 
+class EnvNumberTests(unittest.TestCase):
+    """A non-numeric ESP32_READY_TIMEOUT_S / ESP32_USJ_REAPPEAR_S crashed the
+    import (float() at module level), unlike the int variables, which fall
+    back to their defaults."""
+
+    def test_bad_float_env_falls_back_to_default(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PLUGIN_", "ESP32_"))}
+        env.update(ESP32_READY_TIMEOUT_S="soon", ESP32_USJ_REAPPEAR_S="")
+        code = ("import sys; sys.path.insert(0, %r); import esp32_plugin as p; "
+                "print(p.READY_TIMEOUT_S, p.USJ_REAPPEAR_S)" % ROOT)
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                             env=env, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.split(), ["20.0", "10.0"])
+
+
 if __name__ == "__main__":
     unittest.main()
