@@ -49,7 +49,7 @@ MonkeyTester ──HTTP :8093──► ESP32-SERVER plugin (MonkeyTester-Plugin-
 ┌────▼──────── plugin_server.py ─────────────────────────────────────────────┐
 │ PluginServer (ThreadingHTTPServer) ─ auth ─ routes ─ Uploads (zip → files) │
 │   plugin_jobs.py: JobManager (one job per device) ── EventBus (2000 events)│
-│                   Param/Action validation, ActionError/ActionFailed        │
+│   plugin_actions.py: Param/Action validation, ActionError/ActionFailed     │
 └────▲─────────────────────────────────────────────────────────▲────────────┘
      │ subclass Plugin                                           │ ActionError/Failed
 ┌────┴──────────────── esp32_plugin.py ──────────────┐   ┌──────┴─── board.py ────┐
@@ -66,8 +66,9 @@ MonkeyTester ──HTTP :8093──► ESP32-SERVER plugin (MonkeyTester-Plugin-
 
 | File | Responsibility |
 |---|---|
-| `plugin_server.py` | Generic plugin API server: routes, token check, `Uploads`, the `Plugin` base class, `GET /docs`. No ESP32 code. Re-exports every name of `plugin_jobs.py`. |
-| `plugin_jobs.py` | Generic job side: `ActionFailed`/`ActionError`/`HttpError`, `Param`/`Action` and param coercion, `EventBus`, `JobContext`, `Job`, `JobManager`. No ESP32 code. |
+| `plugin_server.py` | Generic plugin API server: routes, token check, `Uploads`, the `Plugin` base class, `GET /docs`. No ESP32 code. Re-exports every name of `plugin_actions.py` and `plugin_jobs.py`. |
+| `plugin_actions.py` | Action outcomes (`ActionFailed`/`ActionError`/`JobTimeout`/`JobCancelled`/`HttpError`), `Param`/`Action`, param coercion. No ESP32 code. |
+| `plugin_jobs.py` | `EventBus`, `JobContext`, `Job`, `JobManager`. No ESP32 code. |
 | `esp32_plugin.py` | `Esp32Plugin(SensorActions, Plugin)`: discovery and 5 s rescan, role ownership, `resolve_device`, the native port's reopen/rebind and esptool reset, `main()`. Re-exports the names of the three modules below. |
 | `sensor_actions.py` | `SensorActions` mixin: `_build_actions`, the seven `act_*` actions, `_wait_ready_line`, `READY_TIMEOUT_S`. |
 | `flashing.py` | `find_flasher_args`, the flasher_args.json allow-lists and checks, `build_flash_argv`, `esptool_reset_argv`, `run_tool`. |
@@ -144,10 +145,10 @@ no DTR/RTS). No GPIO or pin numbers appear in this repo.
 
 ## Key decisions
 
-- **Plugin is generic, board code is separate.** `plugin_server.py`/`plugin_jobs.py` know
-  jobs and HTTP; `esp32_plugin.py` and its modules and `board.py` know boards. Why: the
-  same server files are shared with the sibling plugin. Tradeoff: those files must stay
-  identical across repos (the sibling repo still has the unsplit `plugin_server.py`).
+- **Plugin is generic, board code is separate.** `plugin_server.py`, `plugin_actions.py`
+  and `plugin_jobs.py` know jobs and HTTP; `esp32_plugin.py`, its modules and `board.py`
+  know boards. Why: the same server files are shared with the sibling plugin. Tradeoff:
+  those files must stay identical across repos (both repos use the same split).
 - **`expect` is a relay.** Rule lines go to the firmware unparsed. Why: the firmware owns the
   rule language, so a new failure case needs no plugin change. Tradeoff: errors surface only
   when the board rejects a line (`rule_rejected`, with how many lines were applied).
@@ -200,10 +201,10 @@ no DTR/RTS). No GPIO or pin numbers appear in this repo.
   Keep Linux and macOS both working.
 - **Add a config variable:** read it in `esp32_plugin.py` (or the module that uses it), add
   it to `esp32_plugin.py`'s docstring and the README table in the same change.
-- **Do not edit** `plugin_server.py` routes or `plugin_jobs.py` job states or fields without changing
-  `PLUGIN_API.md` first (bump `contract_version` for breaking changes). Do not edit
-  `docs_page.py` here, and keep `security.py`/`plugin_server.py`/`plugin_jobs.py` in step with
-  the sibling repo.
+- **Do not edit** `plugin_server.py` routes or the job states or fields in `plugin_jobs.py`/
+  `plugin_actions.py` without changing `PLUGIN_API.md` first (bump `contract_version` for
+  breaking changes). Do not edit `docs_page.py` here, and keep `security.py` and the three
+  `plugin_*.py` server files in step with the sibling repo.
 - **Do not** add hub/server actions, parsing of board rules, mDNS or test logic here.
 - **Do not** change the `ESP32_LOCK_DIR` / `ESP32_ROLE_CACHE` defaults on one side only.
 - Runtime dependencies: Python 3.10+, pyserial, esptool. `flake.nix` pins nixpkgs `nixos-25.11`.

@@ -29,12 +29,13 @@ from urllib.parse import parse_qs, urlparse
 
 import security
 from docs_page import docs_html
-# Jobs, events and the action schema live in plugin_jobs.py; every name stays
-# importable from here.
+# The action schema/outcomes and the jobs/events live in plugin_actions.py and
+# plugin_jobs.py; every name stays importable from here.
+from plugin_actions import (Action, ActionError, ActionFailed, HttpError,  # noqa: F401
+                            JobCancelled, JobTimeout, Param, _coerce, validate_params)
 from plugin_jobs import (JOB_LOG_LINES, JOB_RETENTION_S, MAX_TIMEOUT_MS,  # noqa: F401
-                         MAX_WAIT_S, TERMINAL_STATES, Action, ActionError, ActionFailed,
-                         EventBus, HttpError, Job, JobCancelled, JobContext, JobManager,
-                         JobTimeout, Param, _coerce, now_ms, validate_params)
+                         MAX_WAIT_S, TERMINAL_STATES, EventBus, Job, JobContext, JobManager,
+                         now_ms)
 
 CONTRACT = "monkeytester-plugin"
 CONTRACT_VERSION = 1

@@ -348,8 +348,9 @@ couldn't do it (bad firmware dir, esptool failure, port gone).
 
 | File | What |
 |---|---|
-| `plugin_server.py` | The generic plugin API server: routes, token check, uploads, the `Plugin` base class, `GET /docs`. No ESP32 code. Re-exports everything in `plugin_jobs.py`. |
-| `plugin_jobs.py` | The generic job side of the API: action/param schema and coercion, the event ring, jobs (one per device, deadlines, cancel, long-poll waits). No ESP32 code. |
+| `plugin_server.py` | The generic plugin API server: routes, token check, uploads, the `Plugin` base class, `GET /docs`. No ESP32 code. Re-exports everything in `plugin_actions.py` and `plugin_jobs.py`. |
+| `plugin_actions.py` | The action/param schema, param coercion and the action outcomes (`ActionFailed`, `ActionError`, …). No ESP32 code. |
+| `plugin_jobs.py` | Jobs (one per device, deadlines, cancel, long-poll waits) and the event ring. No ESP32 code. |
 | `docs_page.py` | Renders README.md as the `GET /docs` HTML page. A verbatim copy shared by every MonkeyTester plugin: don't edit it here. |
 | `security.py` | Bind/token policy and request-input validators (MAC, serial port, job/upload ids, contained paths); identical in both ESP32 plugin repos. See [SECURITY.md](SECURITY.md). |
 | `esp32_plugin.py` | `Esp32Plugin`: board discovery and rescan, role ownership, `device=` resolution, the native-port reopen/reset, `main()`. Re-exports the names of the three modules below |
