@@ -104,6 +104,32 @@ class JobStartRaceTests(unittest.TestCase):
         self.assertIsNotNone(job.ctx)
 
 
+class UploadCollisionTests(unittest.TestCase):
+    """A zip whose entries collide (a duplicate name, or a file that is also a
+    directory) raised OSError out of store_zip -> HTTP 500 instead of 400."""
+
+    def setUp(self):
+        self.up = ps.Uploads(os.path.join(tempfile.mkdtemp(), "up"))
+
+    def test_duplicate_entry_is_400(self):
+        with self.assertRaises(HttpError) as cm:
+            self.up.store_zip(zip_bytes([("a.bin", b"1"), ("a.bin", b"2")]))
+        self.assertEqual(cm.exception.status, 400)
+
+    def test_file_and_dir_with_one_name_is_400(self):
+        with self.assertRaises(HttpError) as cm:
+            self.up.store_zip(zip_bytes([("a.bin", b"1"), ("a.bin/b.bin", b"2")]))
+        self.assertEqual(cm.exception.status, 400)
+        self.assertEqual(os.listdir(self.up.root), [])  # the partial upload is gone
+
+    def test_over_http_too(self):
+        h = Harness()
+        self.addCleanup(h.close)
+        code, r = h.call("POST", "/uploads", raw=zip_bytes([("a.bin", b"1"), ("a.bin", b"2")]),
+                         headers={"Content-Type": "application/zip"})
+        self.assertEqual((code, r["code"]), (400, "bad_request"))
+
+
 class _Ctx:
     def __init__(self, device):
         self.device = device

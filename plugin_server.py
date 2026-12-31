@@ -572,6 +572,13 @@ class Uploads:
         except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, NotImplementedError):
             shutil.rmtree(dest, ignore_errors=True)
             raise HttpError(400, "bad_request", "body is not a usable zip archive") from None
+        except (FileExistsError, NotADirectoryError, IsADirectoryError):
+            # Entries that collide: a duplicate name, or one name used both as
+            # a file and as a directory. The client's archive, not our disk.
+            shutil.rmtree(dest, ignore_errors=True)
+            raise HttpError(400, "bad_request",
+                            "zip entries collide (duplicate name, or a file that "
+                            "is also a directory)") from None
         except (HttpError, OSError, RuntimeError):
             shutil.rmtree(dest, ignore_errors=True)
             raise
