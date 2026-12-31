@@ -130,6 +130,21 @@ class UploadCollisionTests(unittest.TestCase):
         self.assertEqual((code, r["code"]), (400, "bad_request"))
 
 
+class UploadDirTests(unittest.TestCase):
+    """Plugin.__init__ always created the default <tmp>/mt-plugin-uploads, so a
+    default dir owned by another user (or a symlink) stopped the plugin from
+    starting even with PLUGIN_UPLOAD_DIR set: the documented remedy failed."""
+
+    def test_plugin_upload_dir_avoids_the_default(self):
+        tmp = tempfile.mkdtemp()
+        os.symlink(tmp, os.path.join(tmp, "mt-plugin-uploads"))  # unusable default
+        own = os.path.join(tmp, "own")
+        with mock.patch.object(tempfile, "tempdir", tmp), \
+                mock.patch.dict(os.environ, {"PLUGIN_UPLOAD_DIR": own}):
+            p = Esp32Plugin(ports=[], rescan=False, lock_dir="", role_cache="")
+        self.assertEqual(p.uploads.root, own)
+
+
 class _Ctx:
     def __init__(self, device):
         self.device = device

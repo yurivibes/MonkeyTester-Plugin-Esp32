@@ -369,9 +369,7 @@ class Esp32Plugin(Plugin):
     def __init__(self, ports=None, baud=None, flash_baud=None,
                  open_serial=None, firmware_root=None, rescan=True,
                  lock_dir=None, role_cache=None):
-        super().__init__()
-        if os.environ.get("PLUGIN_UPLOAD_DIR"):
-            self.uploads = Uploads(os.environ["PLUGIN_UPLOAD_DIR"])
+        super().__init__()  # sets self.uploads (PLUGIN_UPLOAD_DIR or the default)
         self.port_specs = ports if ports is not None else self._default_port_specs()
         self.baud = baud or _env_int("ESP32_BAUD", 115200)
         self.flash_baud = flash_baud or _env_int("ESP32_FLASH_BAUD", 460800)
