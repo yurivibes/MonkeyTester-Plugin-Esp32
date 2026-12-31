@@ -189,6 +189,26 @@ class UploadDirTests(unittest.TestCase):
         self.assertEqual(p.uploads.root, own)
 
 
+class FlashAddressTests(unittest.TestCase):
+    """FLASH_ADDR_RE accepted a decimal address with a leading zero ("0100"),
+    which int(x, 0) refuses: an uploaded flasher_args.json crashed the job
+    (`internal`) instead of failing it as bad_firmware."""
+
+    def test_leading_zero_decimal_is_bad_firmware(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "a.bin"), "wb") as f:
+            f.write(b"\0")
+        args = {"flash_files": {"0100": "a.bin"}}
+        with self.assertRaises(ActionError) as cm:
+            esp32_plugin.build_flash_argv("/dev/ttyUSB0", d, args, 460800, False)
+        self.assertEqual(cm.exception.code, "bad_firmware")
+        # plain decimal and hex still work
+        for addr in ("0", "65536", "0x10000"):
+            argv = esp32_plugin.build_flash_argv("/dev/ttyUSB0", d,
+                                                 {"flash_files": {addr: "a.bin"}}, 460800, False)
+            self.assertIn(addr, argv)
+
+
 class _Ctx:
     def __init__(self, device):
         self.device = device
