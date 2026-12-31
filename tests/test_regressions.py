@@ -1,0 +1,103 @@
+"""Regression tests for defects found in the 2026-12 audit. Each test failed
+before its fix. No hardware: boards are tests/fake_board.py.
+
+Run: python3 -m unittest discover -s tests   (needs pyserial importable)
+"""
+
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import warnings
+import zipfile
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
+
+os.environ.setdefault("ESP32_READY_TIMEOUT_S", "3")
+import esp32_plugin  # noqa: E402
+import plugin_server as ps  # noqa: E402
+from esp32_plugin import Esp32Plugin  # noqa: E402
+from plugin_server import ActionError, ActionFailed, HttpError  # noqa: E402
+from test_plugin import Harness, UsjHarness  # noqa: E402
+
+
+def zip_bytes(entries) -> bytes:
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # duplicate names are the point here
+        with zipfile.ZipFile(buf, "w") as zf:
+            for name, data in entries:
+                zf.writestr(name, data)
+    return buf.getvalue()
+
+
+class _StubPlugin:
+    def __init__(self, action):
+        self._actions = {action.name: action}
+
+    def actions(self):
+        return self._actions
+
+    def resolve_device(self, ref):
+        return None, None
+
+    def resolve_path(self, value):
+        return value
+
+
+class JobRetentionTests(unittest.TestCase):
+    """Jobs were pruned JOB_RETENTION_S after they were *created*, so a long job
+    (timeout_ms up to an hour) vanished right after it finished; PLUGIN_API.md
+    keeps finished jobs at least 10 minutes."""
+
+    def test_long_job_is_kept_after_it_finishes(self):
+        action = ps.Action("noop", "", lambda ctx, p: {}, needs_device=False)
+        jm = ps.JobManager(_StubPlugin(action), ps.EventBus())
+        job = ps.Job(id="j-0123456789ab", device=None, device_obj=None, action="noop",
+                     params={}, timeout_ms=3_600_000)
+        job.created_monotonic = time.monotonic() - ps.JOB_RETENTION_S - 60
+        jm._jobs[job.id] = job
+        jm._set_state(job, "running")
+        jm._set_state(job, "passed", result={})
+        with jm._cond:
+            jm._prune()
+        self.assertIs(jm.get(job.id), job)
+
+
+class _Ctx:
+    def __init__(self, device):
+        self.device = device
+        self.lines = []
+
+    def log(self, line):
+        self.lines.append(line)
+
+
+class _Reply:
+    def __init__(self, ok, payload):
+        self.ok, self.payload = ok, payload
+
+
+class _Dev:
+    """A board whose firmware answers `ok` with a non-object payload."""
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def command(self, ctx, cmd, timeout=3.0):
+        return self.payload
+
+    def request(self, ctx, cmd, timeout=3.0):
+        return _Reply(True, self.payload)
+
+
+if __name__ == "__main__":
+    unittest.main()
