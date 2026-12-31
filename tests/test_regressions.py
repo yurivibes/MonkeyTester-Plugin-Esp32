@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests   (needs pyserial importable)
 """
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -273,6 +274,35 @@ class EnvNumberTests(unittest.TestCase):
                              env=env, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(out.stdout.split(), ["20.0", "10.0"])
+
+
+class KeepAliveTests(unittest.TestCase):
+    """A body the route doesn't read (MonkeyTester's plugin_client posts `{}`
+    to cancel, or any GET with a body) stayed on the keep-alive connection and
+    was parsed as the start of the next request."""
+
+    def setUp(self):
+        self.h = Harness()
+        self.addCleanup(self.h.close)
+
+    def test_unread_body_does_not_poison_the_next_request(self):
+        import http.client
+        jid = self.h.run("clear")["id"]
+        conn = http.client.HTTPConnection("127.0.0.1", self.h.server.port, timeout=10)
+        self.addCleanup(conn.close)
+        hdrs = {"Content-Type": "application/json"}
+        conn.request("POST", f"/jobs/{jid}/cancel", body=b"{}", headers=hdrs)
+        r = conn.getresponse()
+        self.assertEqual(r.status, 200)
+        self.assertEqual(json.loads(r.read())["job"]["id"], jid)
+        conn.request("GET", "/devices", body=b'{"x": 1}', headers=hdrs)  # body on a GET
+        r = conn.getresponse()
+        self.assertEqual(r.status, 200)
+        r.read()
+        conn.request("GET", "/health")
+        r = conn.getresponse()
+        self.assertEqual(r.status, 200)
+        self.assertEqual(json.loads(r.read())["contract"], "monkeytester-plugin")
 
 
 if __name__ == "__main__":
