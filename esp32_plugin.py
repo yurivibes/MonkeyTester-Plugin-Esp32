@@ -833,6 +833,15 @@ class Esp32Plugin(Plugin):
             code="rule_rejected",
             result={"line": n, "rule": rule, "error": msg, "applied": n - 1})
 
+    @staticmethod
+    def _status_object(cmd: str, payload) -> dict:
+        """An `ok` reply the action reads fields from must be a JSON object;
+        anything else is a wrong device response, not a plugin crash."""
+        if not isinstance(payload, dict):
+            raise ActionFailed(f"unexpected reply to {cmd!r}: {payload!r}",
+                               result={"reply": payload})
+        return payload
+
     def _wait_ready_line(self, ctx: JobContext, b: Board, since_seq: int,
                          probe_after: float | None = None) -> dict:
         """Wait for `@mt - ready` after `since_seq`. With `probe_after`, a board that
@@ -923,7 +932,7 @@ class Esp32Plugin(Plugin):
     def act_broadcast_ssid(self, ctx: JobContext, p: dict):
         b: Board = ctx.device
         cmd = "ap-start" if p["seconds"] is None else f"ap-start {p['seconds']}"
-        status = b.command(ctx, cmd)
+        status = self._status_object(cmd, b.command(ctx, cmd))
         if not status.get("ap_on"):
             raise ActionFailed("the board reports its provisioning AP is off",
                                result={"status": status})
@@ -941,7 +950,7 @@ class Esp32Plugin(Plugin):
                                    "provisioning)", code="unsupported", result=reply.payload)
             raise ActionFailed(f"device rejected {cmd!r}: {msg}", code="device_error",
                                result=reply.payload)
-        status = reply.payload
+        status = self._status_object(cmd, reply.payload)
         if status.get("transport") == "softap":
             raise ActionFailed("board runs a soft-AP build; use broadcast-ssid",
                                code="wrong_transport", result={"status": status})

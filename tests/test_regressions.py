@@ -236,5 +236,26 @@ class _Dev:
         return _Reply(True, self.payload)
 
 
+class NonObjectReplyTests(unittest.TestCase):
+    """broadcast-ssid / ble-advertise called .get() on the reply payload: an `ok`
+    reply that isn't a JSON object (`@mt p1 ok 1`) crashed the job as an
+    internal plugin error instead of failing it as an unexpected response."""
+
+    def setUp(self):
+        self.p = Esp32Plugin(ports=[], rescan=False, lock_dir="", role_cache="")
+
+    def test_broadcast_ssid(self):
+        for payload in (1, [1], "x"):
+            with self.assertRaises(ActionFailed) as cm:
+                self.p.act_broadcast_ssid(_Ctx(_Dev(payload)), {"seconds": None})
+            self.assertEqual(cm.exception.code, "unexpected_response")
+
+    def test_ble_advertise(self):
+        for payload in (1, [1], "x"):
+            with self.assertRaises(ActionFailed) as cm:
+                self.p.act_ble_advertise(_Ctx(_Dev(payload)), {"seconds": None})
+            self.assertEqual(cm.exception.code, "unexpected_response")
+
+
 if __name__ == "__main__":
     unittest.main()
