@@ -27,7 +27,8 @@ intended setting.
 
 **The defaults are identical in MonkeyTester-Plugin-Esp32 and
 MonkeyTester-Plugin-Server** (same `PLUGIN_BIND` default, same token rule, same
-limits; `security.py` and `plugin_server.py` are byte-identical in both repos).
+limits; `security.py` is byte-identical in both repos, and both split the plugin API
+server the same way: `plugin_server.py`, `plugin_actions.py`, `plugin_jobs.py`).
 The sibling plugin is MonkeyTester-Plugin-Server (`ESP32-SERVER`, :8093).
 
 ## Token setup
@@ -79,7 +80,9 @@ The sibling plugin is MonkeyTester-Plugin-Server (`ESP32-SERVER`, :8093).
   and 256 MiB unpacked (counted while inflating, not trusted from the headers)
   → 413. Only `.bin` and `.json` files are written; other entries are skipped.
   The upload root is created `0700` and must be a real directory owned by the
-  plugin's user. Uploads expire after an hour.
+  plugin's user. Uploads expire an hour after their upload or their last use
+  by a job; the prune only removes upload directories (`<12 hex>`), never
+  other entries of the upload root.
 - **Subprocesses:** esptool is the only one, always started with an argv list
   (never a shell). Everything `flasher_args.json` (possibly uploaded) puts on
   its command line is allow-listed: chip (`esp32*`), reset modes, the

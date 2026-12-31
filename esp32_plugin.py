@@ -50,26 +50,29 @@ Environment:
 from __future__ import annotations
 
 import glob
-import errno
-import fcntl
-import json
 import os
 import platform
-import re
-import shlex
-import shutil
 import signal
 import subprocess  # nosec B404 - argv lists only (esptool), never a shell
 import sys
-import tempfile
 import threading
 import time
 
 import plugin_server as ps
 import security
-from board import PORT_USB_SERIAL_JTAG, PORT_UART_BRIDGE, Board, port_kind
-from plugin_server import (Action, ActionError, ActionFailed, HttpError, JobContext,
-                           Param, Plugin, PluginServer, Uploads)
+from board import PORT_USB_SERIAL_JTAG, PORT_UART_BRIDGE, Board, port_kind  # noqa: F401
+# Re-exported: callers and tests use esp32_plugin.<name> (and patch
+# esp32_plugin.try_lock_port / usb_mac, which the plugin looks up here).
+from ownership import (LOCK_DIR_DEFAULT, MAC_RE, ROLE_CACHE_DEFAULT,  # noqa: F401
+                       _MAC_IN_NAME, _lock_name, cache_read, cache_write,
+                       try_lock_port, usb_mac)
+from sensor_actions import READY_TIMEOUT_S, SensorActions, _env_float  # noqa: F401
+from flashing import (CHIP_RE, ESPTOOL_RESET_MODES, FLASH_ADDR_RE,  # noqa: F401
+                      WRITE_FLASH_OPTIONS, WRITE_FLASH_VALUE_RE, _bad_firmware,
+                      _checked_image, _checked_write_flash_args, build_flash_argv,
+                      esptool_command, esptool_reset_argv, find_flasher_args, run_tool)
+from plugin_server import (Action, ActionError, ActionFailed, HttpError,  # noqa: F401
+                           JobContext, Param, Plugin, PluginServer, Uploads)
 
 VERSION = "0.1.0"
 
@@ -79,12 +82,9 @@ DEFAULT_GLOBS = {
                "/dev/cu.usbmodem*"],
 }
 RESCAN_S = 5.0
-READY_TIMEOUT_S = float(os.environ.get("ESP32_READY_TIMEOUT_S", "20"))
 IDENTIFY_WAIT_S = 3.0
 # A native USB-Serial-JTAG node vanishes and comes back after a chip reset.
-USJ_REAPPEAR_S = float(os.environ.get("ESP32_USJ_REAPPEAR_S", "10"))
-_MAC_IN_NAME = re.compile(r"[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}")
-MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
+USJ_REAPPEAR_S = _env_float("ESP32_USJ_REAPPEAR_S", 10)
 
 PLUGIN_NAME = "ESP32-SENSOR"
 PLUGIN_DEFAULT_PORT = 8091
@@ -94,12 +94,6 @@ PLUGIN_DEFAULT_PORT = 8091
 # ESP32-SERVER plugin, never to this one.
 OWNED_BOARD_ROLES = ("sensor",)
 OTHER_BOARD_ROLES = ("hub", "server")
-# Fixed /tmp paths on purpose: they are the cross-process protocol with the
-# sibling plugin and must be identical in both repos. Files are opened without
-# following symlinks (locks) or replaced atomically from a private temp file
-# (role cache); see SECURITY.md for the shared-/tmp caveat.
-LOCK_DIR_DEFAULT = "/tmp/mt-esp32-locks"  # nosec B108 - shared protocol path, see above
-ROLE_CACHE_DEFAULT = "/tmp/mt-esp32-roles.json"  # nosec B108 - shared protocol path
 
 
 def _env_int(name, default):
@@ -109,257 +103,10 @@ def _env_int(name, default):
         return default
 
 
-def _lock_name(port: str) -> str:
-    """Lock file for a serial node, named after its real device path."""
-    return re.sub(r"[^A-Za-z0-9_.+-]", "-", os.path.realpath(port))
-
-
-def try_lock_port(lock_dir: str, port: str):
-    """Try to take the shared lock for `port`.
-
-    fd (locked by this process; the OS drops it if the process exits),
-    None (the other plugin holds it, skip this node until the next rescan)
-    or False (locking unavailable — e.g. a fake port: assume this host
-    is the only plugin and keep the pre-split behaviour).
-    """
-    try:
-        os.makedirs(lock_dir, mode=0o700, exist_ok=True)
-        fd = os.open(os.path.join(lock_dir, _lock_name(port)),
-                     os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    except OSError:
-        return False
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # exclusive, non-blocking
-        return fd
-    except OSError as e:
-        os.close(fd)
-        if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
-            return None  # the other plugin owns this console
-        return False
-
-
-def cache_read(path: str) -> dict:
-    try:
-        with open(path) as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def cache_write(path: str, key: str, value: str) -> None:
-    try:
-        data = cache_read(path)
-        data[key] = value
-        # A private, uniquely named temp file (O_EXCL, never a pre-planted
-        # symlink), then an atomic rename over the cache.
-        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".",
-                                   dir=os.path.dirname(path) or ".")
-        try:
-            with os.fdopen(fd, "w") as f:
-                json.dump(data, f, indent=1)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-    except OSError:
-        pass
-
-
-def usb_mac(port: str) -> str | None:
-    """The MAC a serial node's USB metadata reports, if it reports one.
-
-    An ESP32's native USB-Serial-JTAG interface puts the board's MAC in its USB
-    serial number (uppercase colon form, e.g. `AC:27:6E:FA:BB:5C`), and udev puts
-    that serial number in the `/dev/serial/by-id/usb-…` name of the node — so the
-    board is identified at discovery, before it answers MT control. Other
-    interfaces (the CP2102N bridge: its own serial, `68a5…`) don't, and those
-    boards keep being identified by the firmware's `status` as before."""
-    real = os.path.realpath(port)
-    names = [os.path.basename(port), os.path.basename(real)]
-    if not names[1].startswith("usb-"):  # a plain node: look for its by-id link
-        for link in glob.glob("/dev/serial/by-id/*"):
-            if os.path.realpath(link) == real:
-                names.append(os.path.basename(link))
-                break
-    for name in names:
-        m = _MAC_IN_NAME.search(name)
-        if m and MAC_RE.match(m.group(0).lower()):
-            return m.group(0).lower()
-    return None
-
-
-# ───────────────────────────── flashing ─────────────────────────────
-
-
-def find_flasher_args(firmware_dir: str) -> tuple[str, dict]:
-    """Locate flasher_args.json in an ESP-IDF build dir (or a Nix `result/`)."""
-    for cand in (firmware_dir, os.path.join(firmware_dir, "build")):
-        p = os.path.join(cand, "flasher_args.json")
-        if os.path.isfile(p):
-            try:
-                with open(p) as f:
-                    return cand, json.load(f)
-            except (OSError, json.JSONDecodeError) as e:
-                raise ActionError(f"can't read {p}: {e}", code="bad_firmware") from None
-    raise ActionError(f"no flasher_args.json in {firmware_dir} or {firmware_dir}/build "
-                      "(pass an ESP-IDF build directory)", code="bad_firmware")
-
-
-def esptool_command() -> list:
-    cmd = os.environ.get("ESPTOOL")
-    if cmd:
-        return shlex.split(cmd)
-    for exe in ("esptool", "esptool.py"):
-        found = shutil.which(exe)
-        if found:
-            return [found]
-    return [sys.executable, "-m", "esptool"]
-
-
-# flasher_args.json comes from the firmware dir (possibly an upload), so every
-# value it puts on esptool's command line is checked against these.
-CHIP_RE = re.compile(r"^esp32[a-z0-9]*$")
-ESPTOOL_RESET_MODES = frozenset({
-    "default_reset", "default-reset", "no_reset", "no-reset", "no_reset_no_sync",
-    "no-reset-no-sync", "usb_reset", "usb-reset", "hard_reset", "hard-reset",
-    "soft_reset", "soft-reset", "watchdog_reset", "watchdog-reset"})
-WRITE_FLASH_OPTIONS = frozenset({
-    "--flash_mode", "--flash-mode", "--flash_size", "--flash-size", "--flash_freq",
-    "--flash-freq", "--compress", "-z", "--no-compress", "-u"})
-WRITE_FLASH_VALUE_RE = re.compile(r"^[A-Za-z0-9_.]{1,32}$")
-FLASH_ADDR_RE = re.compile(r"^(0x[0-9a-fA-F]{1,8}|[0-9]{1,10})$")
-
-
-def _bad_firmware(msg: str) -> ActionError:
-    return ActionError(f"flasher_args.json: {msg}", code="bad_firmware")
-
-
-def _checked_write_flash_args(values) -> list:
-    if not isinstance(values, list):
-        raise _bad_firmware("write_flash_args must be a list")
-    out = []
-    for v in values:
-        if not isinstance(v, str):
-            raise _bad_firmware(f"write_flash_args entry {v!r} is not a string")
-        if v.startswith("-"):
-            if v not in WRITE_FLASH_OPTIONS:
-                raise _bad_firmware(f"write_flash option {v!r} is not allowed")
-        elif not WRITE_FLASH_VALUE_RE.match(v):
-            raise _bad_firmware(f"write_flash value {v!r} is not allowed")
-        out.append(v)
-    return out
-
-
-def _checked_image(build_dir: str, addr, rel) -> tuple[str, str]:
-    if not isinstance(addr, str) or not FLASH_ADDR_RE.match(addr):
-        raise _bad_firmware(f"bad flash address {addr!r}")
-    if (not isinstance(rel, str) or not rel or "\0" in rel or os.path.isabs(rel)
-            or ".." in re.split(r"[/\\]+", rel) or not rel.lower().endswith(".bin")):
-        raise _bad_firmware(f"bad image path {rel!r} (a relative .bin path)")
-    path = os.path.join(build_dir, rel)
-    if not security.within(path, build_dir):
-        raise _bad_firmware(f"image {rel!r} resolves outside the firmware dir")
-    if not os.path.isfile(path):
-        raise ActionError(f"missing image {path}", code="bad_firmware")
-    return addr, path
-
-
-def build_flash_argv(port: str, build_dir: str, args: dict, baud: int, erase: bool,
-                     kind: str | None = None) -> list:
-    if not isinstance(args, dict):
-        raise _bad_firmware("not a JSON object")
-    extra = args.get("extra_esptool_args") or {}
-    files = args.get("flash_files") or {}
-    if not isinstance(extra, dict) or not isinstance(files, dict):
-        raise _bad_firmware("extra_esptool_args / flash_files must be objects")
-    if not files:
-        raise ActionError("flasher_args.json lists no flash_files", code="bad_firmware")
-    try:
-        security.check_argv_value(port)
-    except ValueError as e:
-        raise ActionError(str(e), code="port_error") from None
-    argv = esptool_command()
-    if extra.get("stub") is False:
-        argv.append("--no-stub")
-    argv += ["--port", port]
-    if kind != PORT_USB_SERIAL_JTAG:
-        # A native USB-Serial-JTAG port is CDC-ACM: there is no transfer baud
-        # rate there, and esptool takes --port (not --serial) in v5.x.
-        argv += ["--baud", str(int(baud))]
-    chip = extra.get("chip")
-    if chip:
-        if not isinstance(chip, str) or not CHIP_RE.match(chip):
-            raise _bad_firmware(f"bad chip {chip!r}")
-        argv += ["--chip", chip]
-    before = extra.get("before", "default_reset")
-    after = extra.get("after", "hard_reset")
-    for what, mode in (("before", before), ("after", after)):
-        if mode not in ESPTOOL_RESET_MODES:
-            raise _bad_firmware(f"bad {what} reset mode {mode!r}")
-    argv += ["--before", before, "--after", after, "write_flash"]
-    if erase:
-        argv.append("--erase-all")
-    argv += _checked_write_flash_args(args.get("write_flash_args") or [])
-    images = [_checked_image(build_dir, addr, rel) for addr, rel in files.items()]
-    for addr, path in sorted(images, key=lambda ap: int(ap[0], 0)):
-        argv += [addr, path]
-    return argv
-
-
-def esptool_reset_argv(port: str) -> list:
-    """A reset-only call for a board with no RTS pin (native USJ).
-
-    esptool has no `probe`/`info` command in v5.x and no reset command; an
-    identify command (`flash-id` reads the flash geometry, writes nothing) run
-    with the default `--after hard_reset` ends with esptool's own hard reset,
-    which is what resets the chip on that port."""
-    security.check_argv_value(port)
-    return esptool_command() + ["--port", port, "--after", "hard_reset", "flash-id"]
-
-
-def run_tool(ctx: JobContext, argv: list) -> tuple[int, str]:
-    ctx.log("$ " + " ".join(shlex.quote(a) for a in argv))
-    try:
-        # argv list, no shell: values from requests/firmware dirs were validated
-        # (build_flash_argv, security.check_argv_value).
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE,  # nosec B603
-                                stderr=subprocess.STDOUT, text=True, errors="replace")
-    except FileNotFoundError as e:
-        raise ActionError(f"can't run {argv[0]}: {e}", code="tool_missing") from None
-    out = []
-
-    def pump():
-        for line in proc.stdout:
-            line = line.rstrip()
-            out.append(line)
-            # esptool's progress lines are noisy; keep the transcript readable.
-            if not re.match(r"^Writing at 0x[0-9a-f]+", line):
-                ctx.log(line)
-
-    t = threading.Thread(target=pump, daemon=True)
-    t.start()
-    try:
-        while proc.poll() is None:
-            try:
-                ctx.check()
-            except BaseException:
-                proc.kill()
-                raise
-            time.sleep(0.1)
-    finally:
-        t.join(2)
-        proc.stdout.close()
-    return proc.returncode, "\n".join(out)
-
-
 # ───────────────────────────── the plugin ─────────────────────────────
 
 
-class Esp32Plugin(Plugin):
+class Esp32Plugin(SensorActions, Plugin):
     """The `ESP32-SENSOR` plugin: owns the `role: sensor` boards. The `role:
     hub` boards ("server" boards) belong to the sibling ESP32-SERVER plugin."""
     name = PLUGIN_NAME
@@ -369,9 +116,7 @@ class Esp32Plugin(Plugin):
     def __init__(self, ports=None, baud=None, flash_baud=None,
                  open_serial=None, firmware_root=None, rescan=True,
                  lock_dir=None, role_cache=None):
-        super().__init__()
-        if os.environ.get("PLUGIN_UPLOAD_DIR"):
-            self.uploads = Uploads(os.environ["PLUGIN_UPLOAD_DIR"])
+        super().__init__()  # sets self.uploads (PLUGIN_UPLOAD_DIR or the default)
         self.port_specs = ports if ports is not None else self._default_port_specs()
         self.baud = baud or _env_int("ESP32_BAUD", 115200)
         self.flash_baud = flash_baud or _env_int("ESP32_FLASH_BAUD", 460800)
@@ -423,6 +168,7 @@ class Esp32Plugin(Plugin):
 
     def rescan(self) -> None:
         ports = self._candidate_ports()
+        open_errors = []  # ports that exist but can't be opened this scan
         with self._lock:
             known = dict(self._boards)
         for port, b in known.items():
@@ -479,13 +225,16 @@ class Esp32Plugin(Plugin):
             try:
                 b.start()
             except Exception as e:  # noqa: BLE001 - busy/permission: report, retry later
-                self._error = f"{port}: {e}"
+                open_errors.append(f"{port}: {e}")
                 self._drop_lock(port)
                 continue
             with self._lock:
                 self._boards[port] = b
             threading.Thread(target=self._identify, args=(b,), daemon=True).start()
-        self._error = None if ports or not self.port_specs else self._error
+        if open_errors:
+            self._error = "; ".join(open_errors)
+        elif ports or not self.port_specs:
+            self._error = None
 
     def _identify(self, b: Board) -> None:
         owned = False
@@ -518,12 +267,18 @@ class Esp32Plugin(Plugin):
     def _rebind(self, b: Board, port: str, fd=None) -> None:
         """Point the Board and the port map at a new node. The MAC is the board's
         identity, so this is the same board: jobs, events and `device=` refs
-        follow it; `details.port` says which node it is on now."""
+        follow it; `details.port` says which node it is on now.
+
+        `fd` is the new node's lock as rescan took it (an fd, or False when
+        locking is unavailable); None means nobody took it yet (the node moved
+        under a job): take it here, or ESP32-SERVER could open the console."""
+        if fd is None:
+            fd = try_lock_port(self.lock_dir, port) if self.lock_dir else False
         with self._lock:
             self._boards.pop(b.port, None)
             self._boards[port] = b
         self._drop_lock(b.port)  # release the old node's lock
-        if fd is not False:
+        if fd is not None and fd is not False:
             self._port_locks[port] = fd
         b.rebind(port)
 
@@ -751,219 +506,6 @@ class Esp32Plugin(Plugin):
     def actions(self) -> dict:
         return self._actions
 
-    # ── actions ───────────────────────────────────────────────
-
-    def _build_actions(self) -> dict:
-        acts = [
-            Action("flash",
-                   "Write a prebuilt ESP-IDF firmware directory (containing flasher_args.json, "
-                   "e.g. a Nix `result/` or `result/build`) to the board, then wait for the "
-                   "firmware's `@mt - ready` line.",
-                   self.act_flash,
-                   {"firmware_dir": Param("path", "build directory on the plugin host, "
-                                          "or upload:<id>", required=True),
-                    "erase": Param("bool", "erase the whole flash first (also clears NVS)",
-                                   default=False),
-                    "wait_ready": Param("bool", "require the MT ready line after boot",
-                                        default=True),
-                    "baud": Param("int", "esptool baud rate", default=None)},
-                   default_timeout_ms=180_000),
-            Action("reset", "Hard-reset the board through EN and wait until it is ready. "
-                   "Clears every expectation.",
-                   self.act_reset,
-                   {"wait_ready": Param("bool", "require the MT ready line", default=True)},
-                   default_timeout_ms=30_000),
-            Action("factory-reset",
-                   "Put the board back to factory settings: forget the provisioned Wi-Fi "
-                   "network, drop every rule, reboot, and wait until it is ready. Use it as a "
-                   "test's first device step.",
-                   self.act_factory_reset, default_timeout_ms=30_000),
-            Action("broadcast-ssid",
-                   "Start broadcasting the provisioning SSID (BJF-<mac>) so the app can find "
-                   "and provision the board, as if its provisioning button had been held.",
-                   self.act_broadcast_ssid,
-                   {"seconds": Param("int", "how long to broadcast; 0 = until provisioned or "
-                                     "reboot; default: the firmware's PROVISION_TIMEOUT_S")},
-                   default_timeout_ms=10_000),
-            Action("ble-advertise",
-                   "Start BLE provisioning: the board advertises as BJF-<mac> so the app can "
-                   "find and provision it, as if its provisioning button had been held. Needs "
-                   "firmware with `prov-start`; soft-AP builds use broadcast-ssid.",
-                   self.act_ble_advertise,
-                   {"seconds": Param("int", "how long to advertise; 0 = until provisioned or "
-                                     "reboot; default: the firmware's PROVISION_TIMEOUT_S")},
-                   default_timeout_ms=10_000),
-            Action("expect",
-                   "Apply changes to how the device answers the app: each line of `script` is "
-                   "sent as a rule, on top of the rules already loaded (state only what "
-                   "changes; `<METHOD> <path> -> normal` undoes one rule, `clear` undoes all). "
-                   "The rule language is the firmware's (sensor firmware "
-                   "docs/mt-control.md, hub-protocol.md section 6): HTTP rules go to "
-                   "the ESP32-SERVER plugin (device=hub there), `report`/`temp`/`wifi` "
-                   "directives to the sensor. Blank and # lines are skipped. Stops at the "
-                   "first line the device rejects.",
-                   self.act_expect,
-                   {"script": Param("string", "rule lines, one per line (the test's inline "
-                                    "block)", required=True)},
-                   default_timeout_ms=30_000),
-            Action("clear", "Drop every expectation: the board behaves normally again.",
-                   self.act_clear, default_timeout_ms=10_000),
-        ]
-        # Sensor-only: hub/server actions (`forget`) live in the ESP32-SERVER
-        # plugin, and every device here is a sensor, so no action filtering.
-        return {a.name: a for a in acts}
-
-    # helpers
-
-    @staticmethod
-    def _rule_rejected(n: int, rule: str, msg) -> ActionFailed:
-        return ActionFailed(
-            f"rule {n} rejected by the board: {msg}: {rule} "
-            f"(lines 1-{n - 1} of this block were applied)" if n > 1 else
-            f"rule {n} rejected by the board: {msg}: {rule}",
-            code="rule_rejected",
-            result={"line": n, "rule": rule, "error": msg, "applied": n - 1})
-
-    def _wait_ready_line(self, ctx: JobContext, b: Board, since_seq: int,
-                         probe_after: float | None = None) -> dict:
-        """Wait for `@mt - ready` after `since_seq`. With `probe_after`, a board that
-        answers `status` after that many seconds also counts: the ready line can
-        be printed before the port is reopened after esptool's reset."""
-        start = time.monotonic()
-        end = start + min(READY_TIMEOUT_S, max(ctx.remaining(), 0))
-        while b.last_ready_seq <= since_seq:
-            ctx.check()
-            if probe_after is not None and time.monotonic() - start > probe_after:
-                probe_after = None  # once
-                reply = None
-                try:
-                    reply = b.request(ctx, "status", timeout=1.5)
-                except ActionFailed:
-                    pass
-                if reply is not None and reply.ok:
-                    ctx.log("ready line not seen (printed before the port reopened); "
-                            "board answers status")
-                    if b.mac and b.id != b.mac:
-                        b.id = b.mac
-                    return dict(reply.payload)
-            if time.monotonic() > end:
-                raise ActionFailed("the board didn't print `@mt - ready` after boot "
-                                   "(crashed, or firmware built without MT_CONTROL)",
-                                   code="not_ready")
-            time.sleep(0.05)
-        ctx.log("board is ready")
-        if b.mac and b.id != b.mac:
-            b.id = b.mac
-        return dict(b.status or {})
-
-    def act_flash(self, ctx: JobContext, p: dict):
-        b: Board = ctx.device
-        build_dir, args = find_flasher_args(p["firmware_dir"])
-        argv = build_flash_argv(b.port, build_dir, args,
-                                p["baud"] or self.flash_baud, p["erase"], b.kind)
-        ctx.log(f"flashing {build_dir} -> {b.port}")
-        b.pause()
-        try:
-            rc, out = run_tool(ctx, argv)
-        finally:
-            seq = b.line_seq
-            try:
-                self._reopen_after_tool(ctx, b)
-            except Exception as e:  # noqa: BLE001
-                raise ActionError(f"couldn't reopen {b.port} after flashing: {e}",
-                                  code="port_error") from None
-        if rc != 0:
-            tail = "\n".join(out.splitlines()[-5:])
-            raise ActionError(f"esptool exited {rc}: {tail}", code="flash_failed")
-        chip = (args.get("extra_esptool_args") or {}).get("chip")
-        if chip:
-            b.model = chip.upper().replace("ESP32C", "ESP32-C").replace("ESP32S", "ESP32-S")
-        result = {"firmware_dir": build_dir, "chip": chip}
-        if p["wait_ready"]:
-            # esptool resets the board at the end; the port reopened right after.
-            result["status"] = self._wait_ready_line(ctx, b, seq, probe_after=3.0)
-        return result
-
-    def act_reset(self, ctx: JobContext, p: dict):
-        b: Board = ctx.device
-        seq = b.line_seq
-        if b.kind == PORT_UART_BRIDGE:
-            ctx.log("pulsing EN (RTS)")
-        else:
-            ctx.log(f"no RTS pin on a native port: resetting with esptool on {b.port}")
-        b.hard_reset(ctx)
-        if p["wait_ready"]:
-            return {"status": self._wait_ready_line(ctx, b, seq)}
-        return {}
-
-    def act_factory_reset(self, ctx: JobContext, p: dict):
-        b: Board = ctx.device
-        seq = b.line_seq
-        reply = b.command(ctx, "factory-reset")
-        if not (isinstance(reply, dict) and reply.get("rebooting")):
-            raise ActionFailed(f"unexpected reply to factory-reset: {reply}",
-                               result={"reply": reply})
-        status = self._wait_ready_line(ctx, b, seq)
-        if status.get("rules"):
-            raise ActionFailed(f"board still has {status['rules']} rule(s) after reboot",
-                               result={"status": status})
-        ctx.log(f"factory settings: station ssid {status.get('ssid')!r}, "
-                f"provisioning ssid {status.get('ap_ssid')!r}")
-        return {"status": status}
-
-    def act_broadcast_ssid(self, ctx: JobContext, p: dict):
-        b: Board = ctx.device
-        cmd = "ap-start" if p["seconds"] is None else f"ap-start {p['seconds']}"
-        status = b.command(ctx, cmd)
-        if not status.get("ap_on"):
-            raise ActionFailed("the board reports its provisioning AP is off",
-                               result={"status": status})
-        ctx.log(f"broadcasting {status.get('ap_ssid')!r}")
-        return {"ssid": status.get("ap_ssid"), "status": status}
-
-    def act_ble_advertise(self, ctx: JobContext, p: dict):
-        b: Board = ctx.device
-        cmd = "prov-start" if p["seconds"] is None else f"prov-start {p['seconds']}"
-        reply = b.request(ctx, cmd)
-        if not reply.ok:
-            msg = reply.payload.get("error") if isinstance(reply.payload, dict) else reply.payload
-            if msg == "unknown command":
-                raise ActionFailed("firmware too old for prov-start (flash a build with BLE "
-                                   "provisioning)", code="unsupported", result=reply.payload)
-            raise ActionFailed(f"device rejected {cmd!r}: {msg}", code="device_error",
-                               result=reply.payload)
-        status = reply.payload
-        if status.get("transport") == "softap":
-            raise ActionFailed("board runs a soft-AP build; use broadcast-ssid",
-                               code="wrong_transport", result={"status": status})
-        if not status.get("prov_on"):
-            raise ActionFailed("the board reports provisioning is off",
-                               result={"status": status})
-        ctx.log(f"advertising {status.get('ble_name')!r} over {status.get('transport')}")
-        return {"name": status.get("ble_name"), "transport": status.get("transport"),
-                "status": status}
-
-    def act_expect(self, ctx: JobContext, p: dict):
-        """Apply a block of changes. Nothing is cleared first: rules accumulate on
-        the board until a later block overrides them, `-> normal` removes one, or
-        `clear` drops them all."""
-        rules = [ln.strip() for ln in p["script"].splitlines()]
-        rules = [ln for ln in rules if ln and not ln.startswith("#")]
-        if not rules:
-            raise ActionError("script has no rules", code="bad_request")
-        count = None
-        for n, rule in enumerate(rules, 1):
-            reply = ctx.device.request(ctx, "rule " + rule)
-            if not reply.ok:
-                msg = (reply.payload.get("error") if isinstance(reply.payload, dict)
-                       else reply.payload)
-                raise self._rule_rejected(n, rule, msg)
-            if isinstance(reply.payload, dict):
-                count = reply.payload.get("rules", count)
-        return {"rules": count, "applied": len(rules)}
-
-    def act_clear(self, ctx: JobContext, p: dict):
-        return ctx.device.command(ctx, "clear")
 
 def main() -> None:
     # Bind/token policy first, before any board is opened: a non-loopback bind
