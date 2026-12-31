@@ -72,6 +72,38 @@ class JobRetentionTests(unittest.TestCase):
         self.assertIs(jm.get(job.id), job)
 
 
+class JobStartRaceTests(unittest.TestCase):
+    """start() made the job visible (in _jobs/_busy) before job.ctx was set: a
+    cancel in that window hit `None.cancel_event` -> HTTP 500."""
+
+    def test_cancel_while_starting_does_not_crash(self):
+        gate = threading.Event()
+        action = ps.Action("wait", "", lambda ctx, p: gate.wait(5) and {},
+                           needs_device=False)
+        jm = ps.JobManager(_StubPlugin(action), ps.EventBus())
+        seen = []
+        orig = ps.JobContext
+
+        class Probe(orig):
+            def __init__(self, job, manager):
+                # Runs inside start(): try to cancel the job right now.
+                try:
+                    manager.cancel(job.id)
+                    seen.append("ok")
+                except HttpError as e:
+                    seen.append(e.status)
+                except Exception as e:  # noqa: BLE001 - the bug
+                    seen.append(type(e).__name__)
+                super().__init__(job, manager)
+
+        with mock.patch.object(ps, "JobContext", Probe):
+            job = jm.start({"action": "wait", "timeout_ms": 5000})
+        gate.set()
+        self.assertTrue(seen)
+        self.assertIn(seen[0], ("ok", 404), seen)
+        self.assertIsNotNone(job.ctx)
+
+
 class _Ctx:
     def __init__(self, device):
         self.device = device
