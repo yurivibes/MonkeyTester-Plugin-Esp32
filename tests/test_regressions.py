@@ -23,6 +23,7 @@ sys.path.insert(0, HERE)
 
 os.environ.setdefault("ESP32_READY_TIMEOUT_S", "3")
 import esp32_plugin  # noqa: E402
+import plugin_jobs  # noqa: E402
 import plugin_server as ps  # noqa: E402
 from esp32_plugin import Esp32Plugin  # noqa: E402
 from plugin_server import ActionError, ActionFailed, HttpError  # noqa: E402
@@ -126,7 +127,7 @@ class JobStartRaceTests(unittest.TestCase):
                            needs_device=False)
         jm = ps.JobManager(_StubPlugin(action), ps.EventBus())
         seen = []
-        orig = ps.JobContext
+        orig = plugin_jobs.JobContext
 
         class Probe(orig):
             def __init__(self, job, manager):
@@ -140,7 +141,8 @@ class JobStartRaceTests(unittest.TestCase):
                     seen.append(type(e).__name__)
                 super().__init__(job, manager)
 
-        with mock.patch.object(ps, "JobContext", Probe):
+        # JobManager lives in plugin_jobs (re-exported by plugin_server).
+        with mock.patch.object(plugin_jobs, "JobContext", Probe):
             job = jm.start({"action": "wait", "timeout_ms": 5000})
         gate.set()
         self.assertTrue(seen)
